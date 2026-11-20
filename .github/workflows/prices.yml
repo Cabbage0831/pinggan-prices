@@ -1,0 +1,84 @@
+name: Nightly prices
+
+on:
+  schedule:
+    - cron: "0 21 * * *" # 05:00 Malaysia time (UTC+8)
+  workflow_dispatch: # "Run workflow" button, for manual runs
+
+permissions:
+  contents: read
+
+# One publish at a time; never cancel one that has started.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t .
+
+      # The job compares today's row count with the last published run and
+      # fails on a drop of more than 30% (NFR-MAINT-2).
+      - name: Fetch the last published manifest
+        run: |
+          mkdir -p site
+          curl -fsSL "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/manifest.json" \
+            -o site/manifest.json || echo "No earlier manifest (first run)."
+
+      - name: Build price files
+        run: python -m pricejob.build --out site
+
+      - name: Serve files as they are (no Jekyll)
+        run: touch site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  # Runs only when the build succeeded, so a failed night leaves yesterday's
+  # files online.
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  report-failure:
+    needs: [build, deploy]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/github-script@v8
+        with:
+          script: |
+            const title = "Nightly price job failed";
+            const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const open = await github.rest.issues.listForRepo({ ...context.repo, state: "open", labels: "price-job" });
+            const existing = open.data.find((i) => i.title === title);
+            const body = `The run at ${new Date().toISOString()} failed: ${run}\n\nThe last good price files are still published.`;
+            if (existing) {
+              await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
+            } else {
+              await github.rest.issues.create({ ...context.repo, title, body, labels: ["price-job"] });
+            }
