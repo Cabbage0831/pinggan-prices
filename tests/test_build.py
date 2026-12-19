@@ -1,11 +1,23 @@
 """Unit tests for the price job. Run: python -m unittest discover -s tests"""
 
+import tempfile
 import unittest
 from datetime import date
+from pathlib import Path
 
 import pandas as pd
 
-from pricejob.build import Report, build_tables, clean, drop_outliers, in_window, months_needed, slug
+from pricejob.build import (
+    Report,
+    build_tables,
+    clean,
+    drop_outliers,
+    fresh_staging,
+    in_window,
+    months_needed,
+    slug,
+    unique_premises,
+)
 
 PREMISES = pd.DataFrame(
     {
@@ -26,6 +38,31 @@ class TestBuild(unittest.TestCase):
     def test_months_needed_spans_previous_month(self):
         self.assertEqual(months_needed(date(2026, 11, 20)), ["2026-10", "2026-11"])
         self.assertEqual(months_needed(date(2026, 1, 3)), ["2025-12", "2026-01"])
+
+    def test_months_needed_reaches_past_a_short_february(self):
+        # 30 days before 1 March 2026 is 30 January.
+        self.assertEqual(months_needed(date(2026, 3, 1)), ["2026-01", "2026-02", "2026-03"])
+        self.assertEqual(months_needed(date(2026, 3, 2)), ["2026-01", "2026-02", "2026-03"])
+        self.assertEqual(months_needed(date(2026, 3, 3)), ["2026-02", "2026-03"])
+
+    def test_repeated_premise_codes_count_prices_once(self):
+        doubled = pd.concat([PREMISES, PREMISES[PREMISES.premise_code == 10]], ignore_index=True)
+        r = Report()
+        unique = unique_premises(doubled, r)
+        self.assertEqual(len(unique), len(PREMISES))
+        self.assertEqual(r.notes, ["lookup_premise.csv repeats 1 premise code(s); kept the first of each"])
+        df = clean(prices([["2026-11-01", 10, 1, 9.0]]), unique, {1}, Report())
+        self.assertEqual(len(df), 1)
+
+    def test_staging_starts_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "site"
+            leftover = Path(tmp) / "site.new" / "old-state.json"
+            leftover.parent.mkdir()
+            leftover.write_text("{}")
+            staging = fresh_staging(out)
+            self.assertEqual(staging, Path(tmp) / "site.new")
+            self.assertFalse(staging.exists())
 
     def test_slug(self):
         self.assertEqual(slug("W.P. Kuala Lumpur"), "wp-kuala-lumpur")

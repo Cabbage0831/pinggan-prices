@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
 import urllib.request
 from dataclasses import dataclass, field
@@ -66,10 +67,17 @@ def fetch(name: str, cache: Path) -> Path:
 
 
 def months_needed(today: date) -> list[str]:
-    """The current month and the one before: a 30-day window always spans both."""
-    first = today.replace(day=1)
-    previous = (first - timedelta(days=1)).replace(day=1)
-    return [previous.strftime("%Y-%m"), first.strftime("%Y-%m")]
+    """Every month from WINDOW_DAYS before today to today, oldest first.
+
+    Usually two, but early March reaches back past a short February into
+    January.
+    """
+    month = (today - timedelta(days=WINDOW_DAYS)).replace(day=1)
+    months = []
+    while month <= today:
+        months.append(month.strftime("%Y-%m"))
+        month = (month + timedelta(days=32)).replace(day=1)
+    return months
 
 
 def load_prices(today: date, cache: Path, report: Report) -> pd.DataFrame:
@@ -91,6 +99,15 @@ def load_prices(today: date, cache: Path, report: Report) -> pd.DataFrame:
 
 
 # --- Cleaning --------------------------------------------------------------
+
+
+def unique_premises(premises: pd.DataFrame, report: Report) -> pd.DataFrame:
+    """Keeps the first row per premise code: a repeated code would count each
+    of its prices once per copy when prices are joined to premises."""
+    dupes = int(premises["premise_code"].duplicated().sum())
+    if dupes:
+        report.notes.append(f"lookup_premise.csv repeats {dupes} premise code(s); kept the first of each")
+    return premises.drop_duplicates("premise_code")
 
 
 def clean(prices: pd.DataFrame, premises: pd.DataFrame, item_codes: set[int], report: Report) -> pd.DataFrame:
@@ -149,7 +166,6 @@ def build_tables(df: pd.DataFrame, end: date) -> tuple[dict, dict]:
     national = {str(code): _stats(g) for code, g in df.groupby("item_code")}
 
     premise_start = pd.Timestamp(end) - pd.Timedelta(days=PREMISE_WINDOW_DAYS - 1)
-    recent = df[df["date"] >= premise_start]
 
     states: dict[str, dict] = {}
     for state, sdf in df.groupby("state"):
@@ -159,9 +175,7 @@ def build_tables(df: pd.DataFrame, end: date) -> tuple[dict, dict]:
             for district, ddf in idf.groupby("district"):
                 if len(ddf) >= MIN_OBS_AREA:
                     entry["districts"][district] = _stats(ddf)
-            for premise, pdf in recent[(recent["state"] == state) & (recent["item_code"] == code)].groupby(
-                "premise_code"
-            ):
+            for premise, pdf in idf[idf["date"] >= premise_start].groupby("premise_code"):
                 entry["premises"][str(premise)] = _stats(pdf)
             if entry["state"]["n"] < MIN_OBS_AREA:
                 entry["state"] = None  # too few to trust; the app falls back to national
@@ -185,6 +199,15 @@ def write_json(path: Path, payload: dict) -> dict:
     return {"path": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
+def fresh_staging(out: Path) -> Path:
+    """An empty folder beside out to write into. Files left by a run that
+    failed halfway are removed, so they can't be published with this one."""
+    staging = out.with_name(out.name + ".new")
+    if staging.exists():
+        shutil.rmtree(staging)
+    return staging
+
+
 def previous_row_count(out: Path) -> int | None:
     manifest = out / "manifest.json"
     if not manifest.exists():
@@ -198,7 +221,7 @@ def previous_row_count(out: Path) -> int | None:
 def run(out: Path, cache: Path, today: date, items_csv: Path) -> Report:
     report = Report()
     item_codes = set(pd.read_csv(items_csv)["item_code"].astype(int))
-    premises = pd.read_csv(fetch("lookup_premise.csv", cache))
+    premises = unique_premises(pd.read_csv(fetch("lookup_premise.csv", cache)), report)
     lookup_items = pd.read_csv(fetch("lookup_item.csv", cache))
     absent = item_codes - set(lookup_items["item_code"].astype(int))
     if absent:
@@ -219,7 +242,7 @@ def run(out: Path, cache: Path, today: date, items_csv: Path) -> Report:
     window = {"from": start.isoformat(), "to": end.isoformat(), "days": WINDOW_DAYS}
     used_premises = premises[premises["premise_code"].isin(df["premise_code"].unique())]
 
-    staging = out.with_name(out.name + ".new")
+    staging = fresh_staging(out)
     files = []
     for state, items in sorted(states.items()):
         shops = used_premises[used_premises["state"] == state]
