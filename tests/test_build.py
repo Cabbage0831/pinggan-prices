@@ -37,13 +37,17 @@ def prices(rows):
 class TestBuild(unittest.TestCase):
     def test_months_needed_spans_previous_month(self):
         self.assertEqual(months_needed(date(2026, 11, 20)), ["2026-10", "2026-11"])
-        self.assertEqual(months_needed(date(2026, 1, 3)), ["2025-12", "2026-01"])
+
+    def test_months_needed_covers_a_late_dosm_file(self):
+        # On 31 March with DOSM a week behind, the window starts 23 February.
+        self.assertEqual(months_needed(date(2026, 3, 31)), ["2026-02", "2026-03"])
+        # Early in a month, a late file reaches two months back.
+        self.assertEqual(months_needed(date(2026, 1, 3)), ["2025-11", "2025-12", "2026-01"])
 
     def test_months_needed_reaches_past_a_short_february(self):
-        # 30 days before 1 March 2026 is 30 January.
         self.assertEqual(months_needed(date(2026, 3, 1)), ["2026-01", "2026-02", "2026-03"])
-        self.assertEqual(months_needed(date(2026, 3, 2)), ["2026-01", "2026-02", "2026-03"])
-        self.assertEqual(months_needed(date(2026, 3, 3)), ["2026-02", "2026-03"])
+        self.assertEqual(months_needed(date(2026, 3, 8)), ["2026-01", "2026-02", "2026-03"])
+        self.assertEqual(months_needed(date(2026, 3, 9)), ["2026-02", "2026-03"])
 
     def test_repeated_premise_codes_count_prices_once(self):
         doubled = pd.concat([PREMISES, PREMISES[PREMISES.premise_code == 10]], ignore_index=True)

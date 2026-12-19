@@ -28,6 +28,7 @@ import pandas as pd
 BASE_URL = "https://storage.data.gov.my/pricecatcher"
 EXPECTED_COLUMNS = {"date", "premise_code", "item_code", "price"}
 WINDOW_DAYS = 30
+MAX_DATA_LAG_DAYS = 7  # how far DOSM's newest date may trail the run date and still fill the window
 PREMISE_WINDOW_DAYS = 7  # FR-COST-3: a favourite shop's price must be ≤ 7 days old
 MIN_OBS_AREA = 3  # SRS 6.3: district and state medians need at least 3 observations
 MAX_ROW_DROP = 0.30  # NFR-MAINT-2: fail if the cleaned row count drops more than this
@@ -67,12 +68,14 @@ def fetch(name: str, cache: Path) -> Path:
 
 
 def months_needed(today: date) -> list[str]:
-    """Every month from WINDOW_DAYS before today to today, oldest first.
+    """Every month the price window can reach, oldest first.
 
-    Usually two, but early March reaches back past a short February into
-    January.
+    The window ends at DOSM's newest date, not today, so this reaches back
+    WINDOW_DAYS from the oldest newest-date we allow (MAX_DATA_LAG_DAYS
+    behind today). Early in a month that is three files.
     """
-    month = (today - timedelta(days=WINDOW_DAYS)).replace(day=1)
+    oldest = today - timedelta(days=MAX_DATA_LAG_DAYS + WINDOW_DAYS - 1)
+    month = oldest.replace(day=1)
     months = []
     while month <= today:
         months.append(month.strftime("%Y-%m"))
