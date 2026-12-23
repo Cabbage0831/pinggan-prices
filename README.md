@@ -26,8 +26,8 @@ python -m unittest discover -s tests -t .
 ```
 
 The job exits with an error, leaving the last good files untouched, when a
-lookup or every price file fails to download, DOSM's schema changes, the newest
-price is more than 7 days old, or the cleaned row count falls by more than 30%
+lookup or an earlier month's price file fails to download (the current month's
+may not exist yet), DOSM's schema changes, the newest price is more than 7 days old, or the cleaned row count falls by more than 30%
 since the last run. On GitHub a failed run also opens (or comments on) an issue
 labelled `price-job`.
 

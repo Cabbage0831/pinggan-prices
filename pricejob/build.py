@@ -88,11 +88,15 @@ def months_needed(today: date) -> list[str]:
 
 
 def load_prices(today: date, cache: Path, report: Report) -> pd.DataFrame:
+    """Every month's prices. Only the current month's file may be missing:
+    without an earlier one the window would have days missing, unnoticed."""
     frames = []
     for month in months_needed(today):
         try:
             frames.append(pd.read_parquet(fetch(f"pricecatcher_{month}.parquet", cache)))
         except JobError as e:
+            if month != today.strftime("%Y-%m"):
+                raise
             # Early in a month the new file may not exist yet.
             report.notes.append(f"skipped {month}: {e}")
     if not frames:
@@ -257,7 +261,7 @@ def run(out: Path, cache: Path, today: date, items_csv: Path) -> Report:
     df = clean(load_prices(today, cache, report), premises, item_codes, report)
     df = drop_future(df, today, report)
     if df.empty:
-        raise JobError("no usable rows for the mapped items")
+        raise JobError(f"no usable rows for the mapped items ({report.rows_future} dated after {today})")
     df, start, end = in_window(df, report)
     check_fresh(end, today, report)
     df = drop_outliers(df, report)
