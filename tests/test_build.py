@@ -163,6 +163,7 @@ class TestFreshness(unittest.TestCase):
         pd.DataFrame({"item_code": [1]}).to_csv(self.items, index=False)
         pd.DataFrame({"item_code": [1]}).to_csv(self.source / "lookup_item.csv", index=False)
         PREMISES.to_csv(self.source / "lookup_premise.csv", index=False)
+        self.write_month("2026-10", [["2026-10-31", p, 1, 9.0] for p in (10, 11, 12)])
         self.write_month("2026-11", [[self.NEWEST.isoformat(), p, 1, 9.0] for p in (10, 11, 12)])
         patcher = patch("pricejob.build.fetch", self.fetch)
         patcher.start()
@@ -198,6 +199,19 @@ class TestFreshness(unittest.TestCase):
     def test_missing_month_is_named_in_the_stale_error(self):
         with self.assertRaisesRegex(JobError, "stale.*skipped 2026-12: download failed"):
             self.run_job(date(2026, 12, 10))
+
+    def test_a_missing_earlier_month_fails_instead_of_publishing_part_of_the_window(self):
+        self.write_month("2026-12", [["2026-12-27", p, 1, 9.0] for p in (10, 11, 12)])
+        (self.source / "pricecatcher_2026-11.parquet").unlink()
+        with self.assertRaisesRegex(JobError, "download failed for pricecatcher_2026-11"):
+            self.run_job(date(2026, 12, 28))
+        self.assertFalse(self.out.exists())
+
+    def test_only_future_rows_says_how_many(self):
+        self.write_month("2026-10", [["2026-12-30", 10, 1, 9.0]])
+        self.write_month("2026-11", [["2026-12-30", 11, 1, 9.0]])
+        with self.assertRaisesRegex(JobError, "no usable rows.*2 dated after 2026-11-20"):
+            self.run_job(self.NEWEST)
 
     def test_a_future_date_does_not_hide_stale_data(self):
         rows = [[self.NEWEST.isoformat(), p, 1, 9.0] for p in (10, 11, 12)]
