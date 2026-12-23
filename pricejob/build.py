@@ -28,7 +28,8 @@ import pandas as pd
 BASE_URL = "https://storage.data.gov.my/pricecatcher"
 EXPECTED_COLUMNS = {"date", "premise_code", "item_code", "price"}
 WINDOW_DAYS = 30
-MAX_DATA_LAG_DAYS = 7  # how far DOSM's newest date may trail the run date and still fill the window
+MAX_DATA_LAG_DAYS = 7  # how far DOSM's newest date may trail the run date; older than this fails the job
+MALAYSIA = timezone(timedelta(hours=8))  # DOSM's dates are Malaysian; the runner's clock is UTC
 PREMISE_WINDOW_DAYS = 7  # FR-COST-3: a favourite shop's price must be ≤ 7 days old
 MIN_OBS_AREA = 3  # SRS 6.3: district and state medians need at least 3 observations
 MAX_ROW_DROP = 0.30  # NFR-MAINT-2: fail if the cleaned row count drops more than this
@@ -44,10 +45,13 @@ class JobError(Exception):
 class Report:
     rows_downloaded: int = 0
     rows_bad: int = 0
+    rows_future: int = 0
     rows_outside_window: int = 0
     rows_unmapped: int = 0
     rows_outliers: int = 0
     rows_used: int = 0
+    newest_date: str | None = None
+    data_lag_days: int | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -128,6 +132,26 @@ def clean(prices: pd.DataFrame, premises: pd.DataFrame, item_codes: set[int], re
     mapped = df["item_code"].isin(item_codes)
     report.rows_unmapped = int((~mapped).sum())
     return df[mapped]
+
+
+def drop_future(df: pd.DataFrame, today: date, report: Report) -> pd.DataFrame:
+    """Drops rows dated after today. One mistyped date would otherwise become
+    the newest date, moving the window and hiding stale data."""
+    future = df["date"] > pd.Timestamp(today)
+    report.rows_future = int(future.sum())
+    return df[~future]
+
+
+def check_fresh(newest: date, today: date, report: Report) -> None:
+    """Fails the job when DOSM's newest price is more than MAX_DATA_LAG_DAYS old."""
+    report.newest_date = newest.isoformat()
+    report.data_lag_days = (today - newest).days
+    if report.data_lag_days > MAX_DATA_LAG_DAYS:
+        reasons = "".join(f"; {note}" for note in report.notes)
+        raise JobError(
+            f"source data is stale: newest price is {newest}, {report.data_lag_days} days before {today} "
+            f"(limit {MAX_DATA_LAG_DAYS}){reasons}"
+        )
 
 
 def in_window(df: pd.DataFrame, report: Report) -> tuple[pd.DataFrame, date, date]:
@@ -231,9 +255,11 @@ def run(out: Path, cache: Path, today: date, items_csv: Path) -> Report:
         raise JobError(f"items.csv lists codes not in DOSM's item lookup: {sorted(absent)}")
 
     df = clean(load_prices(today, cache, report), premises, item_codes, report)
+    df = drop_future(df, today, report)
     if df.empty:
         raise JobError("no usable rows for the mapped items")
     df, start, end = in_window(df, report)
+    check_fresh(end, today, report)
     df = drop_outliers(df, report)
     report.rows_used = len(df)
 
@@ -311,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=Path("site"))
     parser.add_argument("--cache", type=Path, default=Path(".cache"))
     parser.add_argument("--items", type=Path, default=Path("items.csv"))
-    parser.add_argument("--today", type=date.fromisoformat, default=date.today())
+    parser.add_argument("--today", type=date.fromisoformat, default=datetime.now(MALAYSIA).date())
     args = parser.parse_args(argv)
     try:
         report = run(args.out, args.cache, args.today, args.items)

@@ -1,20 +1,26 @@
 """Unit tests for the price job. Run: python -m unittest discover -s tests"""
 
+import json
 import tempfile
 import unittest
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 import pandas as pd
 
 from pricejob.build import (
+    MAX_DATA_LAG_DAYS,
+    JobError,
     Report,
     build_tables,
     clean,
     drop_outliers,
     fresh_staging,
     in_window,
+    main,
     months_needed,
+    run,
     slug,
     unique_premises,
 )
@@ -139,6 +145,73 @@ class TestBuild(unittest.TestCase):
         self.assertIsNone(states["Johor"]["1"]["state"])  # 1 observation: app uses national
         self.assertEqual(national["1"]["median"], 10.0)  # 8, 9, 10, 11, 12
         self.assertEqual(national["1"]["asOf"], "2026-11-20")
+
+
+class TestFreshness(unittest.TestCase):
+    """Runs the whole job on small local files in place of the downloads."""
+
+    NEWEST = date(2026, 11, 20)
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.source = self.root / "source"
+        self.source.mkdir()
+        self.out = self.root / "site"
+        self.items = self.root / "items.csv"
+        pd.DataFrame({"item_code": [1]}).to_csv(self.items, index=False)
+        pd.DataFrame({"item_code": [1]}).to_csv(self.source / "lookup_item.csv", index=False)
+        PREMISES.to_csv(self.source / "lookup_premise.csv", index=False)
+        self.write_month("2026-11", [[self.NEWEST.isoformat(), p, 1, 9.0] for p in (10, 11, 12)])
+        patcher = patch("pricejob.build.fetch", self.fetch)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def fetch(self, name, cache):
+        if not (self.source / name).exists():
+            raise JobError(f"download failed for {name}: 404")
+        return self.source / name
+
+    def write_month(self, month, rows):
+        prices(rows).to_parquet(self.source / f"pricecatcher_{month}.parquet")
+
+    def run_job(self, today):
+        return run(self.out, self.root / "cache", today, self.items)
+
+    def manifest(self):
+        return json.loads((self.out / "manifest.json").read_text(encoding="utf-8"))
+
+    def test_data_at_the_limit_is_published_with_its_date(self):
+        report = self.run_job(self.NEWEST + timedelta(days=MAX_DATA_LAG_DAYS))
+        self.assertEqual(report.data_lag_days, MAX_DATA_LAG_DAYS)
+        self.assertEqual(report.newest_date, "2026-11-20")
+        self.assertEqual(self.manifest()["window"]["to"], "2026-11-20")
+
+    def test_data_past_the_limit_fails_and_keeps_the_last_good_files(self):
+        self.run_job(self.NEWEST)
+        before = {f.name: f.read_bytes() for f in self.out.iterdir()}
+        with self.assertRaisesRegex(JobError, "stale: newest price is 2026-11-20, 8 days before 2026-11-28"):
+            self.run_job(self.NEWEST + timedelta(days=MAX_DATA_LAG_DAYS + 1))
+        self.assertEqual({f.name: f.read_bytes() for f in self.out.iterdir()}, before)
+
+    def test_missing_month_is_named_in_the_stale_error(self):
+        with self.assertRaisesRegex(JobError, "stale.*skipped 2026-12: download failed"):
+            self.run_job(date(2026, 12, 10))
+
+    def test_a_future_date_does_not_hide_stale_data(self):
+        rows = [[self.NEWEST.isoformat(), p, 1, 9.0] for p in (10, 11, 12)]
+        self.write_month("2026-11", rows + [["2026-12-30", 10, 1, 9.0]])
+        report = self.run_job(self.NEWEST)
+        self.assertEqual(report.rows_future, 1)
+        self.assertEqual(self.manifest()["window"]["to"], "2026-11-20")
+        with self.assertRaisesRegex(JobError, "stale"):
+            self.run_job(date(2026, 11, 29))
+
+    def test_command_exits_with_an_error_on_stale_data(self):
+        args = ["--out", str(self.out), "--items", str(self.items), "--today"]
+        self.assertEqual(main([*args, "2026-11-21"]), 0)
+        self.assertEqual(main([*args, "2026-11-29"]), 1)
 
 
 if __name__ == "__main__":
