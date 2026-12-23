@@ -62,21 +62,46 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v4
 
+  # GitHub turns off schedules in a public repo after 60 days without
+  # "repository activity". It doesn't define that, but a commit to the default
+  # branch is the safest kind. After 30 days without one this
+  # commits today's date, which leaves about 30 more nights to retry. It
+  # doesn't need the build, so a long DOSM outage can't stop it.
+  keep-schedule-alive:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+      - name: Commit the date if the last commit is over 30 days old
+        run: bash .github/keep-schedule-alive.sh
+
   report-failure:
-    needs: [build, deploy]
+    needs: [build, deploy, keep-schedule-alive]
     if: failure()
     runs-on: ubuntu-latest
     permissions:
       issues: write
     steps:
       - uses: actions/github-script@v8
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         with:
           script: |
-            const title = "Nightly price job failed";
+            const failed = Object.entries(JSON.parse(process.env.NEEDS))
+              .filter(([, job]) => job.result === "failure")
+              .map(([name]) => name);
+            // The keep-alive failing alone doesn't affect tonight's prices.
+            const pricesFailed = failed.some((name) => name !== "keep-schedule-alive");
+            const title = pricesFailed ? "Nightly price job failed" : "Nightly schedule keep-alive failed";
+            const effect = pricesFailed
+              ? "The last good price files are still published."
+              : "Tonight's prices were published. If this keeps failing, GitHub turns the schedule off after 60 days without a commit.";
             const run = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const open = await github.rest.issues.listForRepo({ ...context.repo, state: "open", labels: "price-job" });
             const existing = open.data.find((i) => i.title === title);
-            const body = `The run at ${new Date().toISOString()} failed: ${run}\n\nThe last good price files are still published.`;
+            const body = `The run at ${new Date().toISOString()} failed in ${failed.join(", ")}: ${run}\n\n${effect}`;
             if (existing) {
               await github.rest.issues.createComment({ ...context.repo, issue_number: existing.number, body });
             } else {

@@ -31,6 +31,11 @@ price is more than 7 days old, or the cleaned row count falls by more than 30%
 since the last run. On GitHub a failed run also opens (or comments on) an issue
 labelled `price-job`.
 
+GitHub turns off scheduled workflows in a public repo after
+[60 days without repository activity](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/disable-and-enable-workflows).
+So when the newest commit is more than 30 days old, the nightly run commits the
+date to `.github/last-keep-alive`. This runs even when the price build fails.
+
 ## Items
 
 `items.csv` lists the PriceCatcher item codes the app uses. It's generated from
